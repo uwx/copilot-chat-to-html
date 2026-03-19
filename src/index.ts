@@ -2,6 +2,18 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { marked } from "marked";
 
+// ── Marked Configuration ───────────────────────────────────────────────
+
+marked.use({
+    walkTokens(token) {
+        if (token.type === "link" && !token.text && token.href?.startsWith("file:///")) {
+            const filePath = decodeURIComponent(token.href.replace("file:///", "")).replace(/\//g, "\\");
+            token.text = filePath;
+            token.tokens = [{ type: "text", raw: filePath, text: filePath }];
+        }
+    },
+});
+
 // ── Types ──────────────────────────────────────────────────────────────
 
 interface VSCodeUri {

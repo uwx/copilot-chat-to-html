@@ -1,18 +1,66 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { marked } from "marked";
+import markedShiki, { SUPPORTED_LANGS } from "./shiki.js";
+import { createHighlighter } from 'shiki'
+import {
+    transformerNotationDiff,
+    transformerNotationHighlight,
+    transformerNotationWordHighlight,
+    transformerNotationFocus,
+    transformerNotationErrorLevel,
+    transformerMetaHighlight,
+    transformerMetaWordHighlight
+} from '@shikijs/transformers'
 
-// ── Marked Configuration ───────────────────────────────────────────────
-
-marked.use({
-    walkTokens(token) {
-        if (token.type === "link" && !token.text && token.href?.startsWith("file:///")) {
-            const filePath = decodeURIComponent(token.href.replace("file:///", "")).replace(/\//g, "\\");
-            token.text = filePath;
-            token.tokens = [{ type: "text", raw: filePath, text: filePath }];
-        }
-    },
+const highlighter = await createHighlighter({
+    // In this case, we include the "js" language specifier to ensure that
+    // Shiki applies the appropriate syntax highlighting for Markdown code
+    // blocks.
+    langs: SUPPORTED_LANGS,
+    themes: ['github-dark-dimmed']
 });
+
+marked
+    .use({
+        walkTokens(token) {
+            if (token.type === "link" && !token.text && token.href?.startsWith("file:///")) {
+                const filePath = decodeURIComponent(token.href.replace("file:///", "")).replace(/\//g, "\\");
+                token.text = filePath;
+                token.tokens = [{ type: "text", raw: filePath, text: filePath }];
+            }
+        },
+    })
+    .use(
+        markedShiki({
+            highlight(code, lang, props) {
+                return highlighter.codeToHtml(code, {
+                    lang,
+                    theme: 'github-dark-dimmed',
+                    meta: { __raw: props.join(' ') }, // required by `transformerMeta*`
+                    transformers: [
+                        transformerNotationDiff({
+                            matchAlgorithm: 'v3'
+                        }),
+                        transformerNotationHighlight({
+                            matchAlgorithm: 'v3'
+                        }),
+                        transformerNotationWordHighlight({
+                            matchAlgorithm: 'v3'
+                        }),
+                        transformerNotationFocus({
+                            matchAlgorithm: 'v3'
+                        }),
+                        transformerNotationErrorLevel({
+                            matchAlgorithm: 'v3'
+                        }),
+                        transformerMetaHighlight(),
+                        transformerMetaWordHighlight()
+                    ]
+                })
+            }
+        })
+    );
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -298,7 +346,7 @@ function getUriDisplayName(uri: VSCodeUri): string {
     return "file";
 }
 
-function renderResponseParts(parts: ResponsePart[]): string {
+async function renderResponseParts(parts: ResponsePart[]): Promise<string> {
     let markdown = "";
     const thinkingBlocks: string[] = [];
 
@@ -324,8 +372,8 @@ function renderResponseParts(parts: ResponsePart[]): string {
             const toolName = part.toolId || "tool";
             const msg = part.invocationMessage?.value || "";
             markdown += `\n\n<div class="tool-call"><span class="tool-icon">⚙</span> <strong>${escapeHtml(toolName)}</strong>`;
-            if (msg) markdown += `<br><span class="tool-msg">${marked(escapeHtml(msg), { async: false })}</span>`;
-            markdown += `</div>\n\n`;
+            if (msg) markdown += `<br><span class="tool-msg">${await marked(escapeHtml(msg), { async: true })}</span>`;
+            markdown += '</div>\n\n';
             continue;
         }
 
@@ -355,18 +403,18 @@ function renderResponseParts(parts: ResponsePart[]): string {
     // Render thinking blocks as collapsible
     if (thinkingBlocks.length > 0) {
         const thinkingText = thinkingBlocks.join("\n\n");
-        html += `<details class="thinking"><summary>💭 Thinking…</summary><div class="thinking-content">${marked(thinkingText, { async: false })}</div></details>`;
+        html += `<details class="thinking"><summary>💭 Thinking…</summary><div class="thinking-content">${await marked(thinkingText, { async: true })}</div></details>`;
     }
 
     // Render main response markdown
     if (markdown.trim()) {
-        html += marked(markdown, { async: false });
+        html += await marked(markdown, { async: true });
     }
 
     return html;
 }
 
-function renderMessage(request: ChatRequest): string {
+async function renderMessage(request: ChatRequest): Promise<string> {
     const userText = request.message?.text || "";
     const timestamp = request.timestamp || request.timeSpentWaiting || 0;
     const modelId = request.modelId || request.result?.metadata?.details || "";
@@ -381,7 +429,7 @@ function renderMessage(request: ChatRequest): string {
     html += `<span class="username">You</span>`;
     if (timestamp) html += `<span class="timestamp">${formatTimestamp(timestamp)}</span>`;
     html += `</div>`;
-    html += `<div class="message-body">${marked(userText, { async: false })}</div>`;
+    html += `<div class="message-body">${await marked(userText, { async: true })}</div>`;
     html += `</div>`;
 
     // Assistant response
@@ -395,7 +443,7 @@ function renderMessage(request: ChatRequest): string {
         }
         if (modelId) html += `<span class="model-badge">${escapeHtml(modelId)}</span>`;
         html += `</div>`;
-        html += `<div class="message-body">${renderResponseParts(request.response)}</div>`;
+        html += `<div class="message-body">${await renderResponseParts(request.response)}</div>`;
         html += `</div>`;
     }
 
@@ -411,7 +459,7 @@ function getSessionTitle(session: SessionData): string {
     return `Session ${session.sessionId.substring(0, 8)}`;
 }
 
-function generateHtml(sessions: ParsedSession[]): string {
+async function generateHtml(sessions: ParsedSession[]): Promise<string> {
     // Group by workspace
     const byWorkspace = new Map<string, ParsedSession[]>();
     for (const s of sessions) {
@@ -462,7 +510,7 @@ function generateHtml(sessions: ParsedSession[]): string {
             sessionsHtml += `</div></div>`;
 
             for (const request of ps.session.requests) {
-                sessionsHtml += renderMessage(request);
+                sessionsHtml += await renderMessage(request);
             }
 
             sessionsHtml += `</div>`;
@@ -1058,7 +1106,7 @@ function findDefaultPath(): string {
     return candidates[0]; // default to first one if none found
 }
 
-function main() {
+async function main() {
     const storageRoot = process.argv[2] || findDefaultPath();
 
     const outputPath = process.argv[3] || "copilot-chat-history.html";
@@ -1078,9 +1126,9 @@ function main() {
         process.exit(0);
     }
 
-    const html = generateHtml(sessions);
+    const html = await generateHtml(sessions);
     fs.writeFileSync(outputPath, html, "utf-8");
     console.log(`Written to: ${path.resolve(outputPath)}`);
 }
 
-main();
+await main();
